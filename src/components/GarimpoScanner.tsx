@@ -16,6 +16,8 @@ import { LiveHud } from "@/components/LiveHud";
 import { SettingsSheet } from "@/components/SettingsSheet";
 import { SweepOverlay } from "@/components/SweepOverlay";
 import {
+  DEEP_INSPECT_JPEG_QUALITY,
+  DEEP_INSPECT_MAX_EDGE,
   MAX_UPLOAD_IMAGE_BYTES,
   captureVideoFrame,
   compressImageFile,
@@ -41,6 +43,7 @@ import {
   type ExtendedAppSettings,
   type StoredFlipItem,
 } from "@/lib/storage";
+import { getVisionUsage, incrementVisionUsage } from "@/lib/visionUsage";
 import {
   type CategoryId,
   type CostInput,
@@ -51,6 +54,7 @@ import {
 } from "@/types/scan";
 
 const MAX_PHOTOS = 3;
+const DEEP_INSPECT_TIMEOUT_MS = 15_000;
 
 type ActivePanel = "none" | "calc" | "history" | "settings";
 
@@ -235,7 +239,12 @@ export function GarimpoScanner() {
   const capturePhotoForInspect = useCallback(() => {
     const video = videoRef.current;
     const frame = video
-      ? captureVideoFrame(video, 1024, 0.75, MAX_UPLOAD_IMAGE_BYTES)
+      ? captureVideoFrame(
+          video,
+          DEEP_INSPECT_MAX_EDGE,
+          DEEP_INSPECT_JPEG_QUALITY,
+          MAX_UPLOAD_IMAGE_BYTES,
+        )
       : null;
     if (frame) {
       setPhotos((prev) => [...prev, frame].slice(0, MAX_PHOTOS));
@@ -248,7 +257,12 @@ export function GarimpoScanner() {
   const handleCaptureAnother = useCallback(() => {
     const video = videoRef.current;
     const frame = video
-      ? captureVideoFrame(video, 1024, 0.75, MAX_UPLOAD_IMAGE_BYTES)
+      ? captureVideoFrame(
+          video,
+          DEEP_INSPECT_MAX_EDGE,
+          DEEP_INSPECT_JPEG_QUALITY,
+          MAX_UPLOAD_IMAGE_BYTES,
+        )
       : null;
     if (frame) {
       setPhotos((prev) => [...prev, frame].slice(0, MAX_PHOTOS));
@@ -271,7 +285,12 @@ export function GarimpoScanner() {
     try {
       const compressed = await Promise.all(
         files.map((file) =>
-          compressImageFile(file, 1024, 0.75, MAX_UPLOAD_IMAGE_BYTES),
+          compressImageFile(
+            file,
+            DEEP_INSPECT_MAX_EDGE,
+            DEEP_INSPECT_JPEG_QUALITY,
+            MAX_UPLOAD_IMAGE_BYTES,
+          ),
         ),
       );
       setPhotos((prev) => [...prev, ...compressed].slice(0, MAX_PHOTOS));
@@ -297,7 +316,12 @@ export function GarimpoScanner() {
     setCategory(detection.category);
     const video = videoRef.current;
     const frame = video
-      ? captureVideoFrame(video, 1024, 0.75, MAX_UPLOAD_IMAGE_BYTES)
+      ? captureVideoFrame(
+          video,
+          DEEP_INSPECT_MAX_EDGE,
+          DEEP_INSPECT_JPEG_QUALITY,
+          MAX_UPLOAD_IMAGE_BYTES,
+        )
       : null;
     if (frame) {
       setPhotos([frame]);
@@ -312,6 +336,11 @@ export function GarimpoScanner() {
     setInspectError(null);
     setSavedToHistory(false);
 
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => {
+      controller.abort();
+    }, DEEP_INSPECT_TIMEOUT_MS);
+
     try {
       if (photos.length === 0) {
         const mock = buildMockDeepInspect(category, cost);
@@ -323,9 +352,13 @@ export function GarimpoScanner() {
         return;
       }
 
+      const skipVision =
+        getVisionUsage().isLimitReached || !settings.visionEnabled;
+
       const res = await fetch("/api/deep-inspect", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           images: photos.map((p) => ({
             imageBase64: p.base64,
@@ -334,36 +367,72 @@ export function GarimpoScanner() {
           category,
           cost,
           eurToCveRate: settings.eurToCveRate,
+          skipVision,
         }),
       });
 
-      if (res.status === 429) {
-        const body = (await res.json().catch(() => null)) as {
-          error?: string;
-          code?: string;
-          detail?: string;
-        } | null;
-        setInspectError(
-          body?.error ||
-            "Limite gratuito atingido (HTTP 429) — aguarda alguns segundos e tenta novamente.",
-        );
-        return;
-      }
-
       if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as {
+        const rawText = await res.text().catch(() => "");
+        let parsedBody: {
           error?: string;
           code?: string;
           detail?: string;
-        } | null;
-        const codePart = body?.code ? ` / ${body.code}` : "";
-        const msgPart = body?.error || body?.detail || res.statusText || "Falha na análise";
+        } | null = null;
+        if (rawText) {
+          try {
+            parsedBody = JSON.parse(rawText) as {
+              error?: string;
+              code?: string;
+              detail?: string;
+            };
+          } catch {
+            parsedBody = null;
+          }
+        }
+
+        if (res.status === 429) {
+          setInspectError(
+            parsedBody?.error ||
+              "Limite gratuito atingido (HTTP 429) — aguarda alguns segundos e tenta novamente.",
+          );
+          return;
+        }
+
+        const codePart = parsedBody?.code ? ` / ${parsedBody.code}` : "";
+        const plainSnippet =
+          !parsedBody && rawText
+            ? rawText
+                .replace(/<[^>]+>/g, " ")
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 140)
+            : "";
+        const msgPart =
+          parsedBody?.error ||
+          parsedBody?.detail ||
+          plainSnippet ||
+          res.statusText ||
+          "Falha na análise";
         throw new Error(`HTTP ${res.status}${codePart}: ${msgPart}`);
       }
 
-      const data = (await res.json()) as
-        | DeepInspectResult
-        | { inspection: DeepInspectResult };
+      const rawOkText = await res.text();
+      let data: (DeepInspectResult & { visionUsed?: boolean }) | {
+        inspection: DeepInspectResult;
+        visionUsed?: boolean;
+      };
+      try {
+        data = JSON.parse(rawOkText) as
+          | (DeepInspectResult & { visionUsed?: boolean })
+          | { inspection: DeepInspectResult; visionUsed?: boolean };
+      } catch {
+        throw new Error("Resposta inválida do servidor (formato não-JSON).");
+      }
+
+      if (data.visionUsed === true) {
+        incrementVisionUsage();
+      }
+
       const parsed = "inspection" in data ? data.inspection : data;
       setInspectResult(parsed);
       setIsDeepMock(false);
@@ -371,17 +440,23 @@ export function GarimpoScanner() {
       const mock = buildMockDeepInspect(category, cost);
       setInspectResult(mock);
       setIsDeepMock(true);
-      const reason =
-        err instanceof Error && err.message
+
+      const isTimeout =
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (err instanceof Error && err.name === "AbortError");
+      const reason = isTimeout
+        ? "Tempo limite excedido (15s)"
+        : err instanceof Error && err.message
           ? err.message
           : "Erro de rede ou timeout";
       setInspectError(
         `Falha na análise (${reason}) — a mostrar estimativa de exemplo.`,
       );
     } finally {
+      window.clearTimeout(timeoutId);
       setIsDeepAnalyzing(false);
     }
-  }, [category, cost, photos, settings.eurToCveRate]);
+  }, [category, cost, photos, settings.eurToCveRate, settings.visionEnabled]);
 
   const handleSaveToHistory = useCallback(
     async (profit: ProfitCalculation) => {

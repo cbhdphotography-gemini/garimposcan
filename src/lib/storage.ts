@@ -30,6 +30,7 @@ export const DEFAULT_MAYBE_MULTIPLIER = 1.2;
 export interface ExtendedAppSettings extends AppSettings {
   buyMultiplier: number;
   maybeMultiplier: number;
+  visionEnabled: boolean;
 }
 
 export const DEFAULT_SETTINGS: ExtendedAppSettings = {
@@ -39,6 +40,7 @@ export const DEFAULT_SETTINGS: ExtendedAppSettings = {
   sweepIntervalMs: DEFAULT_SWEEP_INTERVAL_MS,
   buyMultiplier: DEFAULT_BUY_MULTIPLIER,
   maybeMultiplier: DEFAULT_MAYBE_MULTIPLIER,
+  visionEnabled: true,
 };
 
 /**
@@ -208,6 +210,8 @@ export function loadSettings(): ExtendedAppSettings {
         typeof parsed.maybeMultiplier === "number" && parsed.maybeMultiplier >= 1
           ? parsed.maybeMultiplier
           : DEFAULT_MAYBE_MULTIPLIER,
+      visionEnabled:
+        typeof parsed.visionEnabled === "boolean" ? parsed.visionEnabled : true,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };

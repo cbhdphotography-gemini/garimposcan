@@ -1,5 +1,6 @@
-import { GoogleGenAI, ThinkingLevel, Type, type Part } from "@google/genai";
+import { GoogleGenAI, Type, type Part } from "@google/genai";
 import { CATEGORIES } from "@/lib/categories";
+import type { WebDetectionResult } from "@/lib/vision";
 import {
   DEFAULT_EUR_TO_CVE,
   DEFAULT_PLATFORM_FEE_PERCENT,
@@ -17,10 +18,11 @@ import {
   type ShelfDetection,
   type ShelfSweepResponse,
   type Verdict,
+  type VisualMatches,
 } from "@/types/scan";
 
 export const LIVE_SCAN_MODEL = "gemini-3.5-flash-lite";
-export const DEEP_INSPECT_MODEL = "gemini-3.8-flash";
+export const DEEP_INSPECT_MODEL = "gemini-3.5-flash-lite";
 
 export const RATE_LIMIT_MESSAGE_PT =
   "Limite gratuito atingido por agora — aguarde alguns segundos";
@@ -61,6 +63,7 @@ export interface DeepInspectMarketLinks extends MarketLinks {
 
 export interface DeepInspectApiResponse extends DeepInspectResult {
   eraOrStyle: string;
+  ocrText?: string;
   newPriceRange: PriceRangeCve;
   usedPriceRange: PriceRangeCve;
   marketLinks: DeepInspectMarketLinks;
@@ -72,6 +75,8 @@ export interface DeepInspectRequestOptions {
   category: CategoryId;
   cost?: Partial<CostInput>;
   eurToCveRate?: number;
+  model?: string;
+  webDetection?: WebDetectionResult | null;
 }
 
 function getGenAIClient(): GoogleGenAI {
@@ -282,8 +287,47 @@ export function calculateProfit(
   };
 }
 
+function isUnknownBrand(brand: string): boolean {
+  return /n[aã]o identificad[ao]( com certeza)?|desconhecid[ao]|sem marca/i.test(
+    brand,
+  );
+}
+
+/**
+ * Limpa e encurta a searchQuery para 3–6 palavras-chave exatas
+ * (Marca + Modelo + Tipo), melhorando Google Shopping e eBay Sold.
+ */
+export function cleanSearchQuery(
+  raw: string,
+  fallback = "vintage item",
+): string {
+  const stripped = raw
+    .replace(/n[aã]o identificad[ao]( com certeza)?|desconhecid[ao]|sem marca/gi, " ")
+    .replace(/[^\p{L}\p{N}\s'-]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!stripped) {
+    return fallback;
+  }
+
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const word of stripped.split(" ")) {
+    if (!word) continue;
+    const key = word.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      deduped.push(word);
+    }
+    if (deduped.length >= 6) break;
+  }
+
+  return deduped.join(" ").trim() || fallback;
+}
+
 export function buildMarketLinks(searchQuery: string): DeepInspectMarketLinks {
-  const cleanQuery = searchQuery.trim() || "vintage fashion item";
+  const cleanQuery = cleanSearchQuery(searchQuery, "vintage fashion item");
   const encoded = encodeURIComponent(cleanQuery);
   return {
     googleShoppingNew: `https://www.google.com/search?tbm=shop&q=${encoded}`,
@@ -438,6 +482,7 @@ export async function analyzeLiveScan(
 }
 
 interface RawDeepInspectOutput {
+  ocrText?: string;
   brand?: string;
   itemName?: string;
   eraOrStyle?: string;
@@ -459,26 +504,66 @@ export async function analyzeDeepInspect({
   category,
   cost,
   eurToCveRate = DEFAULT_EUR_TO_CVE,
+  model = DEEP_INSPECT_MODEL,
+  webDetection = null,
 }: DeepInspectRequestOptions): Promise<DeepInspectApiResponse> {
   const ai = getGenAIClient();
   const categoryDef = CATEGORIES[category];
   const checklistText = categoryDef.checklist.join(", ");
 
-  const prompt = [
+  const visualMatchLines: string[] = [];
+  if (webDetection) {
+    if (webDetection.bestGuess) {
+      visualMatchLines.push(`- Melhor correspondência: ${webDetection.bestGuess}`);
+    }
+    if (webDetection.entities.length > 0) {
+      visualMatchLines.push(
+        `- Entidades identificadas: ${webDetection.entities.join(", ")}`,
+      );
+    }
+    if (webDetection.matchingPages.length > 0) {
+      visualMatchLines.push(
+        `- Títulos de páginas com imagem correspondente:\n${webDetection.matchingPages
+          .map((page) => `  • ${page.title}`)
+          .join("\n")}`,
+      );
+    }
+  }
+
+  const promptLines = [
     `És um especialista em avaliação de artigos para revenda em Cabo Verde (mercado Sukupira, Instagram, WhatsApp e Facebook Marketplace).`,
     `Categoria selecionada: ${categoryDef.name}.`,
-    `Analisa as 1 a 3 fotos fornecidas e devolve tudo em Português (PT), exceto searchQuery que deve ser em inglês/universal para pesquisa de preços online.`,
+    `REGRA OBRIGATÓRIA — OCR ESTRITO EM PRIMEIRO LUGAR:`,
+    `1. Primeiro, lê LITERALMENTE (verbatim) todo o texto visível nas fotos e escreve-o em "ocrText": nome da marca, modelo, fragrância/variante, tamanho/ml, código de referência ou texto de etiqueta.`,
+    `2. NUNCA inventes, adivinhes ou substituas uma marca por outra parecida. Se a marca ou o modelo NÃO estiverem claramente visíveis/legíveis nas fotos nem confirmados em "Verified Visual Web Matches", devolve exatamente "Não identificado com certeza" em "brand" e usa uma descrição visual concisa (sem nome de marca) em "itemName" e "searchQuery".`,
+    `3. Constrói "searchQuery" APENAS com 3 a 6 palavras-chave exatas e curtas: Marca + Modelo + Tipo (ex.: "Coach crossbody leather bag", "Carolina Herrera Good Girl 80ml", "Seiko stainless steel watch"). Sem palavras desnecessárias, sem adjetivos vagos e sem pontuação.`,
+  ];
+
+  if (visualMatchLines.length > 0) {
+    promptLines.push(
+      ``,
+      `Verified Visual Web Matches (Google Cloud Vision WEB_DETECTION):`,
+      ...visualMatchLines,
+      `Usa estas correspondências visuais verificadas como referência principal para identificar a marca e o modelo exatos em "brand", "itemName", "searchQuery" e nas estimativas de preço Novo/Usado (convertidas em CVE no sistema) — em vez de adivinhar. Mantém sempre a verificação de estado físico e sinais de originalidade diretamente a partir das fotos.`,
+      ``,
+    );
+  }
+
+  promptLines.push(
+    `Devolve todos os campos de texto em Português (PT), exceto "ocrText" (verbatim como está na foto) e "searchQuery" (3 a 6 palavras-chave exactas/universais para Google Shopping e eBay Sold).`,
     `Pontos obrigatórios do checklist a avaliar: ${checklistText}.`,
     `Para cada ponto do checklist usa status: "ok" (passou), "atencao" (alerta/dúvida), "problema" (defeito/falso) ou "nao_visivel" (não dá para ver nas fotos), com uma nota curta em PT.`,
     `Estima realisticamente o preço de retalho NOVO em EUR (newPriceEur) e o preço de revenda USADO em EUR (usedPriceEur) com base no mercado global.`,
-    `Gera uma searchQuery exata e limpa (marca + modelo + características chave) para pesquisa no Google Shopping e eBay Sold.`,
-  ].join("\n");
+  );
+
+  const prompt = promptLines.join("\n");
 
   const imageParts = images.slice(0, 3).map(toInlinePart);
 
   const responseJsonSchema = {
     type: Type.OBJECT,
     properties: {
+      ocrText: { type: Type.STRING },
       brand: { type: Type.STRING },
       itemName: { type: Type.STRING },
       eraOrStyle: { type: Type.STRING },
@@ -519,6 +604,7 @@ export async function analyzeDeepInspect({
       },
     },
     required: [
+      "ocrText",
       "brand",
       "itemName",
       "eraOrStyle",
@@ -532,35 +618,15 @@ export async function analyzeDeepInspect({
     ],
   };
 
-  let response;
-  try {
-    response = await ai.models.generateContent({
-      model: DEEP_INSPECT_MODEL,
-      contents: [...imageParts, prompt],
-      config: {
-        temperature: 0.2,
-        thinkingConfig: {
-          thinkingLevel: ThinkingLevel.LOW,
-        },
-        responseMimeType: "application/json",
-        responseJsonSchema,
-      },
-    });
-  } catch (primaryErr) {
-    console.warn(
-      `[deep-inspect] ${DEEP_INSPECT_MODEL} falhou, a tentar fallback com ${LIVE_SCAN_MODEL}:`,
-      primaryErr,
-    );
-    response = await ai.models.generateContent({
-      model: LIVE_SCAN_MODEL,
-      contents: [...imageParts, prompt],
-      config: {
-        temperature: 0.2,
-        responseMimeType: "application/json",
-        responseJsonSchema,
-      },
-    });
-  }
+  const response = await ai.models.generateContent({
+    model,
+    contents: [...imageParts, prompt],
+    config: {
+      temperature: 0.1,
+      responseMimeType: "application/json",
+      responseJsonSchema,
+    },
+  });
 
   const rawText = response.text;
   if (!rawText) {
@@ -573,10 +639,17 @@ export async function analyzeDeepInspect({
   const usedPriceCve = eurToCveRange(parsed.usedPriceEur, eurToCveRate);
   const profit = calculateProfit(usedPriceCve, cost, eurToCveRate);
 
-  const brand = (parsed.brand ?? "Marca não identificada").trim();
+  const ocrText = (parsed.ocrText ?? "").trim();
+  const rawBrand = (parsed.brand ?? "").trim();
+  const brand = rawBrand || "Não identificado com certeza";
   const itemName = (parsed.itemName ?? categoryDef.shortName).trim();
-  const searchQuery =
-    (parsed.searchQuery ?? `${brand} ${itemName}`).trim() || categoryDef.name;
+  const fallbackQuery = [isUnknownBrand(brand) ? "" : brand, itemName]
+    .filter(Boolean)
+    .join(" ");
+  const searchQuery = cleanSearchQuery(
+    parsed.searchQuery || fallbackQuery,
+    cleanSearchQuery(categoryDef.shortName, categoryDef.name),
+  );
 
   const checks: CheckItemResult[] = (
     Array.isArray(parsed.checks) && parsed.checks.length > 0
@@ -594,10 +667,22 @@ export async function analyzeDeepInspect({
     note: (c.note ?? "Sem observações adicionais.").trim(),
   }));
 
+  const visualMatches: VisualMatches | undefined =
+    webDetection &&
+    (webDetection.bestGuess || webDetection.matchingPages.length > 0)
+      ? {
+          ...(webDetection.bestGuess
+            ? { bestGuess: webDetection.bestGuess }
+            : {}),
+          matchingPages: webDetection.matchingPages,
+        }
+      : undefined;
+
   return {
     itemName,
     brand,
     eraOrStyle: (parsed.eraOrStyle ?? "Contemporâneo").trim(),
+    ...(ocrText ? { ocrText } : {}),
     category,
     summaryPt: (
       parsed.summaryPt ?? "Análise concluída com base nas imagens enviadas."
@@ -618,5 +703,6 @@ export async function analyzeDeepInspect({
     searchQuery,
     marketLinks: buildMarketLinks(searchQuery),
     profit,
+    ...(visualMatches ? { visualMatches } : {}),
   };
 }

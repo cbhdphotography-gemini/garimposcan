@@ -1,12 +1,14 @@
 import { NextResponse } from "next/server";
 import { CATEGORIES } from "@/lib/categories";
 import {
+  DEEP_INSPECT_MODEL,
   analyzeDeepInspect,
   extractApiErrorInfo,
   isRateLimitError,
   RATE_LIMIT_MESSAGE_PT,
   type ImagePayload,
 } from "@/lib/gemini";
+import { detectWebProduct } from "@/lib/vision";
 import {
   DEFAULT_EUR_TO_CVE,
   type CategoryId,
@@ -27,6 +29,7 @@ interface DeepInspectBody {
   usdToCveRate?: unknown;
   eurToCveRate?: unknown;
   platformFeePercent?: unknown;
+  skipVision?: unknown;
 }
 
 function normalizeImages(raw: unknown): ImagePayload[] {
@@ -111,14 +114,22 @@ export async function POST(request: Request) {
         ? body.eurToCveRate
         : DEFAULT_EUR_TO_CVE;
 
+    const skipVision = body.skipVision === true;
+    const webDetection = skipVision
+      ? null
+      : await detectWebProduct(images[0].base64);
+    const visionUsed = !skipVision && webDetection !== null;
+
     const result = await analyzeDeepInspect({
       images,
       category,
       cost,
       eurToCveRate,
+      model: DEEP_INSPECT_MODEL,
+      webDetection,
     });
 
-    return NextResponse.json(result, { status: 200 });
+    return NextResponse.json({ ...result, visionUsed }, { status: 200 });
   } catch (err) {
     const info = extractApiErrorInfo(err);
     if (isRateLimitError(err)) {

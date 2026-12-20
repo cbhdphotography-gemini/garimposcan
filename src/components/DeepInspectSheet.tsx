@@ -1,8 +1,11 @@
 "use client";
 
-import { useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { CATEGORY_LIST, getCategoryById } from "@/lib/categories";
-import type { CompressedImage } from "@/lib/image";
+import {
+  compressedImageToFile,
+  type CompressedImage,
+} from "@/lib/image";
 import {
   buildGoogleSearchUrl,
   calculateProfitLocal,
@@ -86,6 +89,14 @@ function getCheckMeta(status: CheckStatus): { label: string; cls: string } {
   }
 }
 
+function getHostnameLabel(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, "");
+  } catch {
+    return url;
+  }
+}
+
 export function DeepInspectSheet({
   open,
   onClose,
@@ -107,6 +118,49 @@ export function DeepInspectSheet({
   savedToHistory,
 }: DeepInspectSheetProps) {
   const categoryDef = getCategoryById(category);
+  const [lensStatus, setLensStatus] = useState<string | null>(null);
+
+  const handleSearchGoogleLens = useCallback(async () => {
+    setLensStatus(null);
+    const primaryPhoto = photos[0];
+    if (!primaryPhoto) {
+      window.open("https://lens.google.com/", "_blank", "noopener,noreferrer");
+      return;
+    }
+
+    const file = compressedImageToFile(
+      primaryPhoto,
+      `garimposcan-${Date.now()}.jpg`,
+    );
+
+    const canShareFiles =
+      typeof navigator !== "undefined" &&
+      typeof navigator.share === "function" &&
+      typeof navigator.canShare === "function" &&
+      navigator.canShare({ files: [file] });
+
+    if (canShareFiles) {
+      try {
+        await navigator.share({
+          files: [file],
+          title: "Pesquisar no Google Lens",
+        });
+        return;
+      } catch (err) {
+        if (
+          (err instanceof DOMException && err.name === "AbortError") ||
+          (err instanceof Error && err.name === "AbortError")
+        ) {
+          return;
+        }
+        setLensStatus(
+          "Partilha nativa indisponível — a abrir Google Lens no navegador.",
+        );
+      }
+    }
+
+    window.open("https://lens.google.com/", "_blank", "noopener,noreferrer");
+  }, [photos]);
 
   const liveProfit = useMemo(() => {
     if (!result) return null;
@@ -278,31 +332,58 @@ export function DeepInspectSheet({
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-3 gap-2">
-                {photos.map((photo, idx) => (
-                  <div
-                    key={`${photo.width}-${photo.height}-${idx}`}
-                    className="relative aspect-square overflow-hidden rounded-2xl border border-white/15 bg-zinc-900"
-                  >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={photo.dataUrl}
-                      alt={`Foto ${idx + 1} do artigo`}
-                      className="h-full w-full object-cover"
-                    />
-                    <span className="absolute bottom-1 left-1 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                      {idx === 0 ? "Frente" : idx === 1 ? "Detalhe" : "Defeitos"}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onRemovePhoto(idx)}
-                      className="absolute top-1 right-1 flex h-7 w-7 items-center justify-center rounded-full bg-black/75 text-white active:scale-95"
-                      aria-label={`Remover foto ${idx + 1}`}
+              <div className="space-y-2">
+                <div className="grid grid-cols-3 gap-2">
+                  {photos.map((photo, idx) => (
+                    <div
+                      key={`${photo.width}-${photo.height}-${idx}`}
+                      className="relative aspect-square overflow-hidden rounded-2xl border border-white/15 bg-zinc-900"
                     >
-                      ×
-                    </button>
-                  </div>
-                ))}
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={photo.dataUrl}
+                        alt={`Foto ${idx + 1} do artigo`}
+                        className="h-full w-full object-cover"
+                      />
+                      <span className="absolute bottom-1 left-1 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                        {idx === 0 ? "Frente" : idx === 1 ? "Detalhe" : "Defeitos"}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onRemovePhoto(idx)}
+                        className="absolute top-1 right-1 flex h-7 w-7 items-center justify-center rounded-full bg-black/75 text-white active:scale-95"
+                        aria-label={`Remover foto ${idx + 1}`}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                {/* 1-tap Google Lens button on photo preview */}
+                <button
+                  type="button"
+                  onClick={() => void handleSearchGoogleLens()}
+                  className="flex min-h-11 w-full items-center justify-center gap-2 rounded-2xl border border-sky-400/40 bg-sky-500/15 px-3.5 text-xs font-bold text-sky-200 transition active:scale-[0.98] active:bg-sky-500/25"
+                >
+                  <svg
+                    className="h-4 w-4 shrink-0"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+                    <circle cx="12" cy="13" r="3" />
+                  </svg>
+                  <span>Pesquisar no Google Lens</span>
+                </button>
+                {lensStatus && (
+                  <p className="text-[11px] text-sky-200/80">{lensStatus}</p>
+                )}
               </div>
             )}
           </div>
@@ -461,6 +542,51 @@ export function DeepInspectSheet({
                 </div>
               </div>
 
+              {/* Correspondências Visuais na Web (Google Cloud Vision) */}
+              {result.visualMatches &&
+                (result.visualMatches.bestGuess ||
+                  result.visualMatches.matchingPages.length > 0) && (
+                  <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3">
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">
+                        Correspondências Visuais na Web
+                      </h4>
+                      {result.visualMatches.bestGuess && (
+                        <span className="inline-flex items-center rounded-full border border-sky-400/35 bg-sky-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-sky-200">
+                          {result.visualMatches.bestGuess}
+                        </span>
+                      )}
+                    </div>
+                    {result.visualMatches.matchingPages.length > 0 && (
+                      <div className="space-y-1.5">
+                        {result.visualMatches.matchingPages
+                          .slice(0, 4)
+                          .map((page) => (
+                            <a
+                              key={`${page.url}-${page.title}`}
+                              href={page.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="flex min-h-11 items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-left transition active:scale-[0.98] active:bg-white/10"
+                            >
+                              <div className="min-w-0">
+                                <span className="block truncate text-xs font-semibold text-zinc-100">
+                                  {page.title}
+                                </span>
+                                <span className="block truncate text-[10px] text-zinc-400">
+                                  {getHostnameLabel(page.url)}
+                                </span>
+                              </div>
+                              <span className="shrink-0 text-xs text-sky-300">
+                                ↗
+                              </span>
+                            </a>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
               {/* Checklist */}
               <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3">
                 <h4 className="mb-2 text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">
@@ -495,9 +621,42 @@ export function DeepInspectSheet({
 
               {/* 1-tap online verification buttons */}
               <div className="space-y-2">
-                <span className="block text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">
-                  Verificar online (1 toque)
-                </span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="block text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">
+                    Verificar online (1 toque)
+                  </span>
+                  {result.searchQuery && (
+                    <span className="truncate text-[10px] text-zinc-400">
+                      “{result.searchQuery}”
+                    </span>
+                  )}
+                </div>
+
+                {/* Prominent Google Lens button on result card */}
+                <button
+                  type="button"
+                  onClick={() => void handleSearchGoogleLens()}
+                  className="flex min-h-12 w-full items-center justify-between rounded-xl border border-sky-400/50 bg-sky-500/20 px-3.5 text-xs font-bold text-sky-100 shadow-sm transition active:scale-[0.98] active:bg-sky-500/30"
+                >
+                  <span className="flex items-center gap-2">
+                    <svg
+                      className="h-4 w-4 shrink-0 text-sky-300"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+                      <circle cx="12" cy="13" r="3" />
+                    </svg>
+                    Pesquisar no Google Lens
+                  </span>
+                  <span className="text-sky-300">↗</span>
+                </button>
+
                 <div className="grid grid-cols-1 gap-2">
                   <a
                     href={result.marketLinks.googleShoppingNew}

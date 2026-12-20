@@ -77,6 +77,18 @@ export interface ShelfSweepResponse {
   analyzedAt: string;
 }
 
+export interface VisualMatchPage {
+  title: string;
+  url: string;
+}
+
+export interface VisualMatches {
+  /** Melhor palpite da pesquisa visual (Google Cloud Vision). */
+  bestGuess?: string;
+  /** Páginas reais encontradas com imagens correspondentes (máx. 4). */
+  matchingPages: VisualMatchPage[];
+}
+
 /** Resultado completo da Inspeção Detalhada (Deep Inspect). */
 export interface DeepInspectResult {
   itemName: string;
@@ -102,6 +114,8 @@ export interface DeepInspectResult {
   searchQuery: string;
   /** Links pré-preenchidos de 1 toque para validar preços. */
   marketLinks: MarketLinks;
+  /** Correspondências visuais na Web via Google Cloud Vision (opcional). */
+  visualMatches?: VisualMatches;
 }
 
 export interface CostInput {

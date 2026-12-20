@@ -2,6 +2,7 @@
 
 import { DEFAULT_EUR_TO_CVE } from "@/types/scan";
 import { DEFAULT_SETTINGS, type ExtendedAppSettings } from "@/lib/storage";
+import { getVisionUsage } from "@/lib/visionUsage";
 
 interface SettingsSheetProps {
   settings: ExtendedAppSettings;
@@ -10,6 +11,12 @@ interface SettingsSheetProps {
 }
 
 export function SettingsSheet({ settings, onChange, onReset }: SettingsSheetProps) {
+  const visionUsage = getVisionUsage();
+  const usagePercent = Math.min(
+    100,
+    Math.round((visionUsage.count / visionUsage.limit) * 100),
+  );
+
   return (
     <section
       className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/80 p-4"
@@ -168,6 +175,60 @@ export function SettingsSheet({ settings, onChange, onReset }: SettingsSheetProp
           <span>3.0s</span>
         </div>
       </label>
+
+      {/* Pesquisa Visual Web (Google Cloud Vision) */}
+      <div className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <span className="block text-xs font-medium text-zinc-200">
+              Ativar Pesquisa Visual Web
+            </span>
+            <span className="block text-[11px] text-zinc-400">
+              Identifica marca e modelo na Inspeção Detalhada.
+            </span>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={settings.visionEnabled}
+            aria-label="Ativar Pesquisa Visual Web"
+            onClick={() =>
+              onChange({ visionEnabled: !settings.visionEnabled })
+            }
+            className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
+              settings.visionEnabled ? "bg-amber-400" : "bg-zinc-700"
+            }`}
+          >
+            <span
+              className={`inline-block h-5 w-5 transform rounded-full bg-zinc-950 transition-transform ${
+                settings.visionEnabled ? "translate-x-6" : "translate-x-1"
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="font-medium text-zinc-300">
+              Pesquisas Visuais (mês): {visionUsage.count} / {visionUsage.limit}
+            </span>
+            <span className="text-zinc-400 tabular-nums">{usagePercent}%</span>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+            <div
+              className={`h-full rounded-full transition-all ${
+                visionUsage.isLimitReached ? "bg-amber-400" : "bg-sky-400"
+              }`}
+              style={{ width: `${usagePercent}%` }}
+            />
+          </div>
+          {visionUsage.isLimitReached && (
+            <p className="text-[11px] text-amber-300">
+              Limite mensal gratuito atingido — a usar apenas Gemini até ao próximo mês.
+            </p>
+          )}
+        </div>
+      </div>
     </section>
   );
 }
