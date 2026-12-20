@@ -16,6 +16,7 @@ import { LiveHud } from "@/components/LiveHud";
 import { SettingsSheet } from "@/components/SettingsSheet";
 import { SweepOverlay } from "@/components/SweepOverlay";
 import {
+  MAX_UPLOAD_IMAGE_BYTES,
   captureVideoFrame,
   compressImageFile,
   createThumbnailDataUrl,
@@ -233,7 +234,9 @@ export function GarimpoScanner() {
 
   const capturePhotoForInspect = useCallback(() => {
     const video = videoRef.current;
-    const frame = video ? captureVideoFrame(video, 1024, 0.8) : null;
+    const frame = video
+      ? captureVideoFrame(video, 1024, 0.75, MAX_UPLOAD_IMAGE_BYTES)
+      : null;
     if (frame) {
       setPhotos((prev) => [...prev, frame].slice(0, MAX_PHOTOS));
       setSavedToHistory(false);
@@ -244,7 +247,9 @@ export function GarimpoScanner() {
 
   const handleCaptureAnother = useCallback(() => {
     const video = videoRef.current;
-    const frame = video ? captureVideoFrame(video, 1024, 0.8) : null;
+    const frame = video
+      ? captureVideoFrame(video, 1024, 0.75, MAX_UPLOAD_IMAGE_BYTES)
+      : null;
     if (frame) {
       setPhotos((prev) => [...prev, frame].slice(0, MAX_PHOTOS));
       setSavedToHistory(false);
@@ -265,7 +270,9 @@ export function GarimpoScanner() {
     const files = Array.from(fileList).slice(0, MAX_PHOTOS);
     try {
       const compressed = await Promise.all(
-        files.map((file) => compressImageFile(file, 1024, 0.8)),
+        files.map((file) =>
+          compressImageFile(file, 1024, 0.75, MAX_UPLOAD_IMAGE_BYTES),
+        ),
       );
       setPhotos((prev) => [...prev, ...compressed].slice(0, MAX_PHOTOS));
       setSavedToHistory(false);
@@ -289,7 +296,9 @@ export function GarimpoScanner() {
   const handleSelectDetection = (detection: ShelfDetection) => {
     setCategory(detection.category);
     const video = videoRef.current;
-    const frame = video ? captureVideoFrame(video, 1024, 0.8) : null;
+    const frame = video
+      ? captureVideoFrame(video, 1024, 0.75, MAX_UPLOAD_IMAGE_BYTES)
+      : null;
     if (frame) {
       setPhotos([frame]);
     }
@@ -331,16 +340,25 @@ export function GarimpoScanner() {
       if (res.status === 429) {
         const body = (await res.json().catch(() => null)) as {
           error?: string;
+          code?: string;
+          detail?: string;
         } | null;
         setInspectError(
           body?.error ||
-            "Limite gratuito atingido por agora — aguarda alguns segundos e tenta novamente.",
+            "Limite gratuito atingido (HTTP 429) — aguarda alguns segundos e tenta novamente.",
         );
         return;
       }
 
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+        const body = (await res.json().catch(() => null)) as {
+          error?: string;
+          code?: string;
+          detail?: string;
+        } | null;
+        const codePart = body?.code ? ` / ${body.code}` : "";
+        const msgPart = body?.error || body?.detail || res.statusText || "Falha na análise";
+        throw new Error(`HTTP ${res.status}${codePart}: ${msgPart}`);
       }
 
       const data = (await res.json()) as
@@ -349,12 +367,16 @@ export function GarimpoScanner() {
       const parsed = "inspection" in data ? data.inspection : data;
       setInspectResult(parsed);
       setIsDeepMock(false);
-    } catch {
+    } catch (err) {
       const mock = buildMockDeepInspect(category, cost);
       setInspectResult(mock);
       setIsDeepMock(true);
+      const reason =
+        err instanceof Error && err.message
+          ? err.message
+          : "Erro de rede ou timeout";
       setInspectError(
-        "API temporariamente indisponível — a mostrar estimativa de exemplo. Verifica a tua GEMINI_API_KEY.",
+        `Falha na análise (${reason}) — a mostrar estimativa de exemplo.`,
       );
     } finally {
       setIsDeepAnalyzing(false);

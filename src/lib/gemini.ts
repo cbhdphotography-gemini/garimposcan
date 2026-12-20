@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type, type Part } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type, type Part } from "@google/genai";
 import { CATEGORIES } from "@/lib/categories";
 import {
   DEFAULT_EUR_TO_CVE,
@@ -82,6 +82,54 @@ function getGenAIClient(): GoogleGenAI {
     );
   }
   return new GoogleGenAI({ apiKey });
+}
+
+export function extractApiErrorInfo(err: unknown): {
+  status: number;
+  code: string;
+  message: string;
+} {
+  if (!err || typeof err !== "object") {
+    return {
+      status: 500,
+      code: "UNKNOWN_ERROR",
+      message: typeof err === "string" && err.trim() ? err.trim() : "Erro desconhecido na API Gemini.",
+    };
+  }
+
+  const maybeErr = err as {
+    status?: number;
+    code?: number | string;
+    name?: string;
+    message?: string;
+  };
+
+  const rawStatus =
+    typeof maybeErr.status === "number"
+      ? maybeErr.status
+      : typeof maybeErr.code === "number"
+        ? maybeErr.code
+        : isRateLimitError(err)
+          ? 429
+          : 500;
+
+  const status = rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 500;
+  const code =
+    typeof maybeErr.code === "string" && maybeErr.code.trim()
+      ? maybeErr.code.trim()
+      : maybeErr.name && maybeErr.name !== "Error"
+        ? maybeErr.name
+        : `HTTP_${status}`;
+
+  const rawMessage = (maybeErr.message ?? "").trim();
+  const shortMessage =
+    rawMessage.length > 180 ? `${rawMessage.slice(0, 177)}...` : rawMessage;
+
+  return {
+    status,
+    code,
+    message: shortMessage || "Erro ao comunicar com a API Gemini.",
+  };
 }
 
 export function isRateLimitError(err: unknown): boolean {
@@ -428,69 +476,91 @@ export async function analyzeDeepInspect({
 
   const imageParts = images.slice(0, 3).map(toInlinePart);
 
-  const response = await ai.models.generateContent({
-    model: DEEP_INSPECT_MODEL,
-    contents: [...imageParts, prompt],
-    config: {
-      temperature: 0.2,
-      responseMimeType: "application/json",
-      responseJsonSchema: {
+  const responseJsonSchema = {
+    type: Type.OBJECT,
+    properties: {
+      brand: { type: Type.STRING },
+      itemName: { type: Type.STRING },
+      eraOrStyle: { type: Type.STRING },
+      searchQuery: { type: Type.STRING },
+      summaryPt: { type: Type.STRING },
+      originalityScore: { type: Type.INTEGER },
+      conditionScore: { type: Type.INTEGER },
+      checks: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            label: { type: Type.STRING },
+            status: {
+              type: Type.STRING,
+              enum: ["ok", "atencao", "problema", "nao_visivel"],
+            },
+            note: { type: Type.STRING },
+          },
+          required: ["label", "status", "note"],
+        },
+      },
+      newPriceEur: {
         type: Type.OBJECT,
         properties: {
-          brand: { type: Type.STRING },
-          itemName: { type: Type.STRING },
-          eraOrStyle: { type: Type.STRING },
-          searchQuery: { type: Type.STRING },
-          summaryPt: { type: Type.STRING },
-          originalityScore: { type: Type.INTEGER },
-          conditionScore: { type: Type.INTEGER },
-          checks: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                label: { type: Type.STRING },
-                status: {
-                  type: Type.STRING,
-                  enum: ["ok", "atencao", "problema", "nao_visivel"],
-                },
-                note: { type: Type.STRING },
-              },
-              required: ["label", "status", "note"],
-            },
-          },
-          newPriceEur: {
-            type: Type.OBJECT,
-            properties: {
-              min: { type: Type.NUMBER },
-              max: { type: Type.NUMBER },
-            },
-            required: ["min", "max"],
-          },
-          usedPriceEur: {
-            type: Type.OBJECT,
-            properties: {
-              min: { type: Type.NUMBER },
-              max: { type: Type.NUMBER },
-            },
-            required: ["min", "max"],
-          },
+          min: { type: Type.NUMBER },
+          max: { type: Type.NUMBER },
         },
-        required: [
-          "brand",
-          "itemName",
-          "eraOrStyle",
-          "searchQuery",
-          "summaryPt",
-          "originalityScore",
-          "conditionScore",
-          "checks",
-          "newPriceEur",
-          "usedPriceEur",
-        ],
+        required: ["min", "max"],
+      },
+      usedPriceEur: {
+        type: Type.OBJECT,
+        properties: {
+          min: { type: Type.NUMBER },
+          max: { type: Type.NUMBER },
+        },
+        required: ["min", "max"],
       },
     },
-  });
+    required: [
+      "brand",
+      "itemName",
+      "eraOrStyle",
+      "searchQuery",
+      "summaryPt",
+      "originalityScore",
+      "conditionScore",
+      "checks",
+      "newPriceEur",
+      "usedPriceEur",
+    ],
+  };
+
+  let response;
+  try {
+    response = await ai.models.generateContent({
+      model: DEEP_INSPECT_MODEL,
+      contents: [...imageParts, prompt],
+      config: {
+        temperature: 0.2,
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.LOW,
+        },
+        responseMimeType: "application/json",
+        responseJsonSchema,
+      },
+    });
+  } catch (primaryErr) {
+    console.warn(
+      `[deep-inspect] ${DEEP_INSPECT_MODEL} falhou, a tentar fallback com ${LIVE_SCAN_MODEL}:`,
+      primaryErr,
+    );
+    response = await ai.models.generateContent({
+      model: LIVE_SCAN_MODEL,
+      contents: [...imageParts, prompt],
+      config: {
+        temperature: 0.2,
+        responseMimeType: "application/json",
+        responseJsonSchema,
+      },
+    });
+  }
 
   const rawText = response.text;
   if (!rawText) {

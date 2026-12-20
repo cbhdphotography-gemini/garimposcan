@@ -141,12 +141,12 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
 }
 
 /**
- * Comprime um ficheiro de foto da galeria Android ou câmara para JPEG (< 180KB).
+ * Comprime um ficheiro de foto da galeria Android ou câmara para JPEG (máx. 1024px, ~0.75, < 180KB).
  */
 export async function compressImageFile(
   file: File,
   maxWidth = 1024,
-  quality = 0.8,
+  quality = 0.75,
   maxBytes = MAX_UPLOAD_IMAGE_BYTES,
 ): Promise<CompressedImage> {
   const objectUrl = URL.createObjectURL(file);

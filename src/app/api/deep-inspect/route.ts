@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { CATEGORIES } from "@/lib/categories";
 import {
   analyzeDeepInspect,
+  extractApiErrorInfo,
   isRateLimitError,
   RATE_LIMIT_MESSAGE_PT,
   type ImagePayload,
@@ -12,6 +13,8 @@ import {
   type CostInput,
   type CurrencyCode,
 } from "@/types/scan";
+
+export const maxDuration = 60;
 
 interface DeepInspectBody {
   images?: unknown;
@@ -117,18 +120,25 @@ export async function POST(request: Request) {
 
     return NextResponse.json(result, { status: 200 });
   } catch (err) {
+    const info = extractApiErrorInfo(err);
     if (isRateLimitError(err)) {
       return NextResponse.json(
-        { error: RATE_LIMIT_MESSAGE_PT },
+        {
+          error: RATE_LIMIT_MESSAGE_PT,
+          code: info.code,
+          detail: info.message,
+        },
         { status: 429 },
       );
     }
 
-    const message =
-      err instanceof Error && err.message
-        ? err.message
-        : "Erro ao processar a Inspeção Detalhada.";
-
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: info.message || "Erro ao processar a Inspeção Detalhada.",
+        code: info.code,
+        detail: info.message,
+      },
+      { status: info.status },
+    );
   }
 }
